@@ -1,0 +1,10 @@
+{
+  "description": "Play a colorful arcade platformer where you leap across floating platforms, dodge rising lava, and collect coins to beat your high score.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
