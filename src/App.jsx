@@ -21,6 +21,8 @@ import {
 const WIDTH = 960;
 const HEIGHT = 540;
 const GRAVITY = 1900;
+const PLATFORM_MOVE_RANGE = 32;
+const MAX_PLATFORM_CENTER_SHIFT = 145;
 const HIGH_SCORE_KEY = "floor-is-lava-high-score";
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -86,23 +88,37 @@ function makePlatform(id, x, y, w, moving = false, spikes = false) {
   };
 }
 
+function makeReachablePlatform(previous, id, y) {
+  const width = 135 + seededNoise(id * 3) * 95;
+  const previousCenter = previous.baseX + previous.w / 2;
+  const centerShift = (seededNoise(id * 5) * 2 - 1) * MAX_PLATFORM_CENTER_SHIFT;
+  const center = clamp(previousCenter + centerShift, 55 + width / 2, WIDTH - 55 - width / 2);
+  return makePlatform(
+    id,
+    center - width / 2,
+    y,
+    width,
+    id > 5 && id % 5 === 0,
+    id > 7 && id % 8 === 0,
+  );
+}
+
 function createWorld() {
   const platforms = [makePlatform(0, 300, 470, 350)];
   let y = 390;
   let id = 1;
   while (y > -1800) {
-    const w = 125 + seededNoise(id * 3) * 115;
-    const x = 55 + seededNoise(id * 5) * (WIDTH - w - 110);
-    platforms.push(makePlatform(id, x, y, w, id > 5 && id % 5 === 0, id > 6 && id % 7 === 0));
-    y -= 86 + seededNoise(id * 7) * 42;
+    const previous = platforms[platforms.length - 1];
+    platforms.push(makeReachablePlatform(previous, id, y));
+    y -= 78 + seededNoise(id * 7) * 28;
     id += 1;
   }
   return {
     platforms,
     nextId: id,
     nextY: y,
-    coins: platforms.slice(1).filter((_, index) => index % 2 === 0).map((platform, index) => ({
-      id: index,
+    coins: platforms.slice(1).filter((platform) => !platform.spikes && !platform.moving).map((platform) => ({
+      id: platform.id,
       x: platform.x + platform.w / 2,
       y: platform.y - 34,
       collected: false,
@@ -460,7 +476,7 @@ function CanvasGame({ paused, sound, onStats, onGameOver, controlsRef }) {
       player.grounded = false;
 
       world.platforms.forEach((platform) => {
-        if (platform.moving) platform.x = platform.baseX + Math.sin(state.elapsed * 1.35 + platform.phase) * 55;
+        if (platform.moving) platform.x = platform.baseX + Math.sin(state.elapsed * 1.35 + platform.phase) * PLATFORM_MOVE_RANGE;
         const hitX = player.x + player.w - 7 > platform.x && player.x + 7 < platform.x + platform.w;
         if (player.vy >= 0 && hitX && oldBottom <= platform.y + 8 && player.y + player.h >= platform.y) {
           if (platform.spikes) {
@@ -475,7 +491,7 @@ function CanvasGame({ paused, sound, onStats, onGameOver, controlsRef }) {
           player.y = platform.y - player.h;
           player.vy = 0;
           player.grounded = true;
-          if (platform.moving) player.x += Math.cos(state.elapsed * 1.35 + platform.phase) * 74.25 * dt;
+          if (platform.moving) player.x += Math.cos(state.elapsed * 1.35 + platform.phase) * PLATFORM_MOVE_RANGE * 1.35 * dt;
         }
       });
 
@@ -498,12 +514,18 @@ function CanvasGame({ paused, sound, onStats, onGameOver, controlsRef }) {
 
       while (world.nextY > state.cameraY - 850) {
         const id = world.nextId++;
-        const width = 110 + seededNoise(id * 3) * 125;
-        const x = 45 + seededNoise(id * 5) * (WIDTH - width - 90);
-        const platform = makePlatform(id, x, world.nextY, width, id % 4 === 0, id % 8 === 0);
+        const previous = world.platforms[world.platforms.length - 1];
+        const platform = makeReachablePlatform(previous, id, world.nextY);
         world.platforms.push(platform);
-        if (id % 2 === 0) world.coins.push({ id, x: x + width / 2, y: world.nextY - 34, collected: false });
-        world.nextY -= 82 + seededNoise(id * 7) * 48;
+        if (!platform.spikes && !platform.moving) {
+          world.coins.push({
+            id,
+            x: platform.x + platform.w / 2,
+            y: world.nextY - 34,
+            collected: false,
+          });
+        }
+        world.nextY -= 78 + seededNoise(id * 7) * 28;
       }
 
       state.particles.forEach((p) => {
