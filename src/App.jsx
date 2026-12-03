@@ -599,6 +599,39 @@ function Logo({ compact = false }) {
     <div className={`logo ${compact ? "logo--compact" : ""}`}>
       <span className="logo__small">THE FLOOR IS</span>
       <span className="logo__big">LAVA</span>
+      {!compact && (
+        <svg
+          className="logo__jumper"
+          viewBox="0 0 120 150"
+          role="img"
+          aria-label="Cartoon adventurer jumping through the lava title"
+        >
+          <g className="logo__jumper-shadow" fill="none" stroke="#341b3d" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M52 74 27 54 13 31" strokeWidth="15" />
+            <path d="m72 76 22-21 12-24" strokeWidth="15" />
+            <path d="m54 109-24 19-17 8" strokeWidth="18" />
+            <path d="m72 108 19 22 17 8" strokeWidth="18" />
+          </g>
+          <g className="logo__jumper-body">
+            <path d="M51 72 28 53 14 31" fill="none" stroke="#ffc18b" strokeLinecap="round" strokeLinejoin="round" strokeWidth="9" />
+            <path d="m72 74 21-20 12-23" fill="none" stroke="#ffc18b" strokeLinecap="round" strokeLinejoin="round" strokeWidth="9" />
+            <circle cx="13" cy="26" r="7" fill="#ffc18b" stroke="#341b3d" strokeWidth="5" />
+            <circle cx="107" cy="25" r="7" fill="#ffc18b" stroke="#341b3d" strokeWidth="5" />
+            <path d="M44 65c6-8 28-8 36 0l1 35c-2 14-36 15-39 1Z" fill="#7440bd" stroke="#341b3d" strokeLinejoin="round" strokeWidth="6" />
+            <path d="M48 69c7-5 21-6 28 0l-2 12H49Z" fill="#a86af2" />
+            <path d="m53 104-24 22-17 8" fill="none" stroke="#ffc18b" strokeLinecap="round" strokeLinejoin="round" strokeWidth="11" />
+            <path d="m71 104 20 25 18 8" fill="none" stroke="#ffc18b" strokeLinecap="round" strokeLinejoin="round" strokeWidth="11" />
+            <path d="m23 124-13 6c-7 4-6 12 2 13l22-8Z" fill="#ffcf46" stroke="#341b3d" strokeLinejoin="round" strokeWidth="5" />
+            <path d="m94 126 16 6c8 3 8 11 0 13l-22-8Z" fill="#ffcf46" stroke="#341b3d" strokeLinejoin="round" strokeWidth="5" />
+            <circle cx="62" cy="48" r="23" fill="#ffc18b" stroke="#341b3d" strokeWidth="6" />
+            <path d="M39 47c0-18 10-29 25-28 15 1 22 10 23 24-8-2-13-8-16-14-7 9-18 14-32 18Z" fill="#4b2852" stroke="#341b3d" strokeLinejoin="round" strokeWidth="5" />
+            <ellipse cx="54" cy="49" rx="3" ry="4" fill="#341b3d" />
+            <ellipse cx="70" cy="49" rx="3" ry="4" fill="#341b3d" />
+            <path d="M54 59c5 5 12 5 17-1" fill="none" stroke="#8f3a50" strokeLinecap="round" strokeWidth="3" />
+          </g>
+          <path className="logo__break" d="m33 116 9-8 5 8 10-10 8 11 10-9 10 9" fill="none" stroke="#fff0ae" strokeLinecap="round" strokeLinejoin="round" strokeWidth="5" />
+        </svg>
+      )}
       <span className="logo__glow" aria-hidden="true" />
     </div>
   );

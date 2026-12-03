@@ -96,9 +96,34 @@ button:focus-visible {
   color: #ff5a28;
   font-size: clamp(72px, 12vw, 112px);
   letter-spacing: -.07em;
-  text-shadow: 0 5px 0 #9d2430, 0 9px 0 #551c36;
+  transform: perspective(260px) rotateX(-4deg) skewX(-2deg);
+  text-shadow: 0 5px 0 #d1362c, 0 10px 0 #9d2430, 0 15px 0 #551c36, 0 19px 18px rgba(20, 7, 27, .58);
   -webkit-text-stroke: 5px #fff0ae;
   paint-order: stroke fill;
+}
+
+.logo__jumper {
+  position: absolute;
+  z-index: 4;
+  left: 51%;
+  top: 23%;
+  width: clamp(82px, 14vw, 124px);
+  overflow: visible;
+  filter: drop-shadow(0 9px 0 rgba(64, 22, 52, .65)) drop-shadow(0 15px 12px rgba(25, 7, 31, .5));
+  transform-origin: 50% 85%;
+  animation: logo-jump 2.8s cubic-bezier(.45, 0, .3, 1) infinite;
+}
+
+.logo__jumper-body {
+  transform-origin: center;
+  animation: logo-jumper-tilt 2.8s ease-in-out infinite;
+}
+
+.logo__jumper-shadow { opacity: .72; transform: translateY(4px); }
+
+.logo__break {
+  filter: drop-shadow(0 3px 0 #9d2430);
+  transform: translateY(2px);
 }
 
 .logo__glow {
@@ -359,6 +384,14 @@ button:focus-visible {
 @keyframes popIn { from { opacity: 0; transform: scale(.92) translateY(10px); } }
 @keyframes float { to { transform: translate(35px, 30px) scale(1.1); } }
 @keyframes wave { from { transform: translateX(-1%) scaleY(.7); } to { transform: translateX(1%) scaleY(1.2); } }
+@keyframes logo-jump {
+  0%, 100% { transform: translate(-50%, 2px) rotate(3deg); }
+  48% { transform: translate(-50%, -8px) rotate(-2deg); }
+}
+@keyframes logo-jumper-tilt {
+  0%, 100% { transform: rotate(1deg); }
+  48% { transform: rotate(-3deg); }
+}
 
 @media (hover: none), (max-width: 800px) {
   .mobile-controls { display: flex; }
