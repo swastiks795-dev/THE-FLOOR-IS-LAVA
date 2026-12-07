@@ -78,6 +78,16 @@ export default function MultiplayerArena({
   const localElimRef = useRef(null);
   const oppElimRef = useRef(null);
   const matchResultRef = useRef(null);
+  const localStatsRef = useRef(localStats);
+  const oppStatsRef = useRef(oppStats);
+
+  useEffect(() => {
+    localStatsRef.current = localStats;
+  }, [localStats]);
+
+  useEffect(() => {
+    oppStatsRef.current = oppStats;
+  }, [oppStats]);
 
   const showBanner = useCallback((msg) => {
     setBanner(msg);
@@ -239,7 +249,7 @@ export default function MultiplayerArena({
       onRemoteFinish(payload) {
         if (matchResultRef.current) return;
         if (payload.outcome === "draw") {
-          finalizeMatch("draw", "DRAW", "", localElimRef.current || localStats, oppElimRef.current || oppStats);
+          finalizeMatch("draw", "DRAW", "", localElimRef.current || localStatsRef.current, oppElimRef.current || oppStatsRef.current);
         } else {
           const iWon = payload.winnerName === localPlayer.name;
           finalizeMatch(
@@ -259,12 +269,13 @@ export default function MultiplayerArena({
       },
       onOpponentLeft() {
         if (!matchResultRef.current) {
+          const curLocal = localStatsRef.current;
           finalizeMatch(
             "win",
             localPlayer.name,
             opponent.name,
-            { score: localStats.score, coins: localStats.coins, time: localStats.time, height: localStats.height },
-            oppElimRef.current || oppStats,
+            { score: curLocal.score, coins: curLocal.coins, time: curLocal.time, height: curLocal.height },
+            oppElimRef.current || oppStatsRef.current,
             `${opponent.name} disconnected from the match.`,
           );
         }
@@ -277,9 +288,8 @@ export default function MultiplayerArena({
     finalizeMatch,
     handleOpponentEliminated,
     localPlayer.name,
-    localStats,
     matchType,
-    oppStats,
+    onRematchStart,
     opponent.name,
     session,
   ]);
