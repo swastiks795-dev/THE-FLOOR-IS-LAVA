@@ -80,18 +80,39 @@ function flattenPresence(presenceState) {
   return list.sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
 }
 
-function friendlyDbError(err, fallback) {
+function friendlyDbError(err, code, fallback) {
   const msg = String(err?.message || "");
-  if (msg.includes("ROOM FULL")) return "ROOM FULL";
-  if (msg.includes("expired")) return "This room code has expired. Please create a new room.";
-  if (msg.includes("no longer accepting")) return "ROOM FULL";
-  if (msg.includes("row-level security")) {
-    return "Database permission denied. Please run the complete SQL script from SUPABASE_SETUP.md.";
+  if (msg.includes("ROOM_FULL") || msg.includes("ROOM FULL") || msg.includes("no longer accepting")) {
+    return "ROOM FULL";
+  }
+  if (msg.includes("ROOM_EXPIRED") || msg.includes("expired")) {
+    return "This room has expired. Ask your friend to create a new room.";
+  }
+  if (msg.includes("INVALID_ROOM_CODE")) {
+    return `Invalid room code "${code}". No active room found.`;
+  }
+  if (msg.includes("DUPLICATE_NAME")) {
+    return "A player with this name is already in the room. Please use a different name.";
+  }
+  if (msg.includes("ALREADY_IN_ROOM")) {
+    return "You are already connected to this room.";
+  }
+  if (msg.includes("23505")) {
+    return "That room code is already active. Click NEW to generate a fresh code.";
+  }
+  if (msg.includes("Could not find the function") || (msg.includes("function") && msg.includes("does not exist"))) {
+    return "Supabase SQL schema needs to be updated. Run the latest supabase/schema.sql in Supabase SQL Editor.";
   }
   if (msg.includes("relation") && msg.includes("does not exist")) {
-    return "Multiplayer tables not found. Please run the SQL script from SUPABASE_SETUP.md in Supabase SQL Editor.";
+    return "Multiplayer tables not found. Run supabase/schema.sql in Supabase SQL Editor.";
   }
-  return fallback || msg || "Multiplayer connection error.";
+  if (msg.includes("Invalid API key") || msg.includes("JWT")) {
+    return "Invalid Supabase API key. Check VITE_SUPABASE_ANON_KEY in Vercel/env settings.";
+  }
+  if (msg.includes("Failed to fetch")) {
+    return "Network/CORS error reaching Supabase. Verify VITE_SUPABASE_URL and redeploy.";
+  }
+  return msg ? `${fallback} (${msg})` : fallback;
 }
 
 export async function connectMultiplayerRoom({
@@ -126,117 +147,40 @@ export async function connectMultiplayerRoom({
   let roomRecord = null;
   let matchRecordId = null;
 
-  // 1. Validate & register room membership in Supabase Postgres tables
+  // 1. Validate & register room membership via CORS-safe SECURITY DEFINER RPCs
   try {
     if (mode === "create") {
       const seed = Math.floor(100000 + Math.random() * 900000);
-      const { data: roomData, error: roomErr } = await client
-        .from("multiplayer_rooms")
-        .insert({
-          room_code: normalized,
-          host_player_id: playerId,
-          host_name: cleanName,
-          difficulty,
-          seed,
-          status: "waiting",
-          max_players: 2,
-        })
-        .select()
-        .single();
-
-      if (roomErr) {
-        if (roomErr.code === "23505") {
-          onError?.("That room code is already active. Click NEW to generate a fresh code.");
-        } else {
-          onError?.(friendlyDbError(roomErr, "Could not create room."));
-        }
-        return null;
-      }
-      roomRecord = roomData;
-
-      const { error: playerErr } = await client.from("multiplayer_players").insert({
-        room_id: roomRecord.id,
-        player_id: playerId,
-        player_name: cleanName,
-        character_id: character,
-        role: "host",
-        connection_status: "connected",
-        is_ready: true,
+      const { data, error: createErr } = await client.rpc("create_lava_room", {
+        p_room_code: normalized,
+        p_player_id: playerId,
+        p_player_name: cleanName,
+        p_character_id: character,
+        p_difficulty: difficulty,
+        p_seed: seed,
       });
 
-      if (playerErr) {
-        onError?.(friendlyDbError(playerErr, "Could not register host in room."));
+      if (createErr || !data?.room) {
+        onError?.(friendlyDbError(createErr, normalized, "Could not create room."));
         return null;
       }
+      roomRecord = data.room;
     } else {
-      const { data: foundRoom, error: findErr } = await client
-        .from("multiplayer_rooms")
-        .select("*")
-        .eq("room_code", normalized)
-        .maybeSingle();
-
-      if (findErr) {
-        onError?.(friendlyDbError(findErr, "Failed to look up room code."));
-        return null;
-      }
-      if (!foundRoom) {
-        onError?.(`Invalid room code "${normalized}". No active room found.`);
-        return null;
-      }
-      if (foundRoom.status === "expired" || new Date(foundRoom.expires_at).getTime() <= Date.now()) {
-        onError?.("This room has expired. Ask your friend to create a new room.");
-        return null;
-      }
-
-      const { data: existingPlayers, error: playersErr } = await client
-        .from("multiplayer_players")
-        .select("*")
-        .eq("room_id", foundRoom.id)
-        .order("joined_at", { ascending: true });
-
-      if (playersErr) {
-        onError?.(friendlyDbError(playersErr, "Failed to verify room occupancy."));
-        return null;
-      }
-
-      if ((existingPlayers || []).length >= 2 || foundRoom.status !== "waiting") {
-        onError?.("ROOM FULL");
-        return null;
-      }
-
-      const alreadyInRoom = (existingPlayers || []).some((p) => p.player_id === playerId);
-      if (alreadyInRoom) {
-        onError?.("You are already connected to this room.");
-        return null;
-      }
-
-      const duplicateName = (existingPlayers || []).some(
-        (p) => p.player_name?.trim().toLowerCase() === cleanName.toLowerCase(),
-      );
-      if (duplicateName) {
-        onError?.("A player with this name is already in the room. Please use a different name.");
-        return null;
-      }
-
-      const { error: joinErr } = await client.from("multiplayer_players").insert({
-        room_id: foundRoom.id,
-        player_id: playerId,
-        player_name: cleanName,
-        character_id: character,
-        role: "guest",
-        connection_status: "connected",
-        is_ready: true,
+      const { data, error: joinErr } = await client.rpc("join_lava_room", {
+        p_room_code: normalized,
+        p_player_id: playerId,
+        p_player_name: cleanName,
+        p_character_id: character,
       });
 
-      if (joinErr) {
-        onError?.(friendlyDbError(joinErr, "Could not join room."));
+      if (joinErr || !data?.room) {
+        onError?.(friendlyDbError(joinErr, normalized, "Could not join room."));
         return null;
       }
-
-      roomRecord = foundRoom;
+      roomRecord = data.room;
     }
   } catch (err) {
-    onError?.(friendlyDbError(err, "Network error connecting to Supabase."));
+    onError?.(friendlyDbError(err, normalized, "Network error connecting to Supabase."));
     return null;
   }
 
@@ -261,30 +205,26 @@ export async function connectMultiplayerRoom({
     if (!force && now - lastDbSyncAt < 1200) return;
     lastDbSyncAt = now;
     try {
-      await client.from("player_game_states").upsert(
-        {
-          room_id: roomRecord.id,
-          match_id: matchRecordId,
-          player_id: playerId,
-          player_name: cleanName,
-          pos_x: snapshot.x ?? 0,
-          pos_y: snapshot.y ?? 0,
-          vel_x: snapshot.vx ?? 0,
-          vel_y: snapshot.vy ?? 0,
-          facing: snapshot.facing ?? 1,
-          grounded: snapshot.grounded ?? true,
-          lava_y: snapshot.lavaY ?? -2.2,
-          score: Math.floor(snapshot.score ?? 0),
-          coins: Math.floor(snapshot.coins ?? 0),
-          height_metres: Math.floor(snapshot.height ?? 0),
-          survival_time: Number(snapshot.time ?? 0),
-          has_shield: Boolean(snapshot.hasShield),
-          extra_lives: Math.floor(snapshot.extraLives ?? 0),
-          is_eliminated: eliminated,
-          eliminated_at: eliminated ? new Date().toISOString() : null,
-        },
-        { onConflict: "room_id,player_id" },
-      );
+      await client.rpc("upsert_lava_state", {
+        p_room_id: roomRecord.id,
+        p_match_id: matchRecordId,
+        p_player_id: playerId,
+        p_player_name: cleanName,
+        p_pos_x: Number(snapshot.x ?? 0),
+        p_pos_y: Number(snapshot.y ?? 0),
+        p_vel_x: Number(snapshot.vx ?? 0),
+        p_vel_y: Number(snapshot.vy ?? 0),
+        p_facing: Number(snapshot.facing ?? 1),
+        p_grounded: Boolean(snapshot.grounded ?? true),
+        p_lava_y: Number(snapshot.lavaY ?? -2.2),
+        p_score: Math.floor(snapshot.score ?? 0),
+        p_coins: Math.floor(snapshot.coins ?? 0),
+        p_height_metres: Math.floor(snapshot.height ?? 0),
+        p_survival_time: Number(snapshot.time ?? 0),
+        p_has_shield: Boolean(snapshot.hasShield),
+        p_extra_lives: Math.floor(snapshot.extraLives ?? 0),
+        p_is_eliminated: Boolean(eliminated),
+      });
     } catch {
       // keep gameplay non-blocking on background telemetry write
     }
@@ -298,17 +238,11 @@ export async function connectMultiplayerRoom({
     }
     try {
       if (roomRecord) {
-        await client
-          .from("multiplayer_players")
-          .update({ connection_status: "disconnected" })
-          .eq("room_id", roomRecord.id)
-          .eq("player_id", playerId);
-        if (mode === "create" && !matchStarted) {
-          await client
-            .from("multiplayer_rooms")
-            .update({ status: "expired" })
-            .eq("id", roomRecord.id);
-        }
+        await client.rpc("disconnect_lava_player", {
+          p_room_id: roomRecord.id,
+          p_player_id: playerId,
+          p_expire_if_waiting: mode === "create" && !matchStarted,
+        });
       }
       await channel.untrack();
     } catch {
@@ -361,31 +295,18 @@ export async function connectMultiplayerRoom({
       });
       try {
         const isDraw = summary.outcome === "draw";
-        const winnerName = isDraw ? null : summary.winnerName;
-        const loserName = isDraw ? null : summary.loserName;
-        if (matchRecordId) {
-          await client
-            .from("game_matches")
-            .update({
-              status: isDraw ? "draw" : "finished",
-              winner_name: winnerName,
-              loser_name: loserName,
-              winner_score: Math.floor(summary.winnerSummary?.score ?? summary.hostSummary?.score ?? 0),
-              winner_time: Number(summary.winnerSummary?.time ?? summary.hostSummary?.time ?? 0),
-              loser_score: Math.floor(summary.loserSummary?.score ?? summary.guestSummary?.score ?? 0),
-              loser_time: Number(summary.loserSummary?.time ?? summary.guestSummary?.time ?? 0),
-              ended_at: new Date().toISOString(),
-            })
-            .eq("id", matchRecordId);
-        }
-        await client
-          .from("multiplayer_rooms")
-          .update({
-            status: "finished",
-            winner_name: winnerName,
-            loser_name: loserName,
-          })
-          .eq("id", roomRecord.id);
+        await client.rpc("finish_lava_match", {
+          p_room_id: roomRecord.id,
+          p_match_id: matchRecordId,
+          p_player_id: playerId,
+          p_status: isDraw ? "draw" : "finished",
+          p_winner_name: isDraw ? null : summary.winnerName,
+          p_loser_name: isDraw ? null : summary.loserName,
+          p_winner_score: Math.floor(summary.winnerSummary?.score ?? summary.hostSummary?.score ?? 0),
+          p_winner_time: Number(summary.winnerSummary?.time ?? summary.hostSummary?.time ?? 0),
+          p_loser_score: Math.floor(summary.loserSummary?.score ?? summary.guestSummary?.score ?? 0),
+          p_loser_time: Number(summary.loserSummary?.time ?? summary.guestSummary?.time ?? 0),
+        });
       } catch {
         // non-blocking finish persistence
       }
@@ -401,22 +322,13 @@ export async function connectMultiplayerRoom({
     async sendMatchStart(payload) {
       if (closed) return;
       try {
-        const { data: matchData } = await client
-          .from("game_matches")
-          .insert({
-            room_id: roomRecord.id,
-            room_code: normalized,
-            difficulty: payload.difficulty || difficulty,
-            seed: payload.seed,
-            status: "playing",
-          })
-          .select()
-          .single();
-        if (matchData) matchRecordId = matchData.id;
-        await client
-          .from("multiplayer_rooms")
-          .update({ status: "playing", seed: payload.seed, winner_player_id: null, winner_name: null, loser_name: null })
-          .eq("id", roomRecord.id);
+        const { data: newMatchId } = await client.rpc("start_lava_match", {
+          p_room_id: roomRecord.id,
+          p_player_id: playerId,
+          p_seed: payload.seed,
+          p_difficulty: payload.difficulty || difficulty,
+        });
+        if (newMatchId) matchRecordId = newMatchId;
       } catch {
         // continue broadcast even if rematch row creation fails
       }
@@ -468,22 +380,13 @@ export async function connectMultiplayerRoom({
       if (host && guest && host.clientId === playerId) {
         matchStarted = true;
         try {
-          const { data: matchData } = await client
-            .from("game_matches")
-            .insert({
-              room_id: roomRecord.id,
-              room_code: normalized,
-              difficulty: roomRecord.difficulty || difficulty,
-              seed: roomRecord.seed,
-              status: "playing",
-            })
-            .select()
-            .single();
-          if (matchData) matchRecordId = matchData.id;
-          await client
-            .from("multiplayer_rooms")
-            .update({ status: "playing" })
-            .eq("id", roomRecord.id);
+          const { data: newMatchId } = await client.rpc("start_lava_match", {
+            p_room_id: roomRecord.id,
+            p_player_id: playerId,
+            p_seed: roomRecord.seed,
+            p_difficulty: roomRecord.difficulty || difficulty,
+          });
+          if (newMatchId) matchRecordId = newMatchId;
         } catch {
           // proceed with realtime match start
         }

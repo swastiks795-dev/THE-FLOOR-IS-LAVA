@@ -159,15 +159,15 @@ begin
    for update;
 
   if room_status is null then
-    raise exception 'Room does not exist';
+    raise exception 'INVALID_ROOM_CODE';
   end if;
 
   if room_expiry <= now() or room_status = 'expired' then
-    raise exception 'Room has expired';
+    raise exception 'ROOM_EXPIRED';
   end if;
 
   if room_status not in ('waiting', 'countdown') then
-    raise exception 'Room is no longer accepting new players';
+    raise exception 'ROOM_FULL';
   end if;
 
   select count(*) into current_count
@@ -175,7 +175,7 @@ begin
    where room_id = new.room_id;
 
   if current_count >= 2 then
-    raise exception 'ROOM FULL';
+    raise exception 'ROOM_FULL';
   end if;
 
   return new;
@@ -188,60 +188,333 @@ create trigger trg_enforce_room_capacity
   for each row execute function public.enforce_room_capacity();
 
 -- ----------------------------------------------------------------------------
--- 4. SECURITY HELPER FUNCTIONS FOR ROW LEVEL SECURITY (RLS)
+-- 4. SECURE RPC FUNCTIONS (VALIDATION + OWNERSHIP + NO CUSTOM CORS HEADERS)
 -- ----------------------------------------------------------------------------
 
-create or replace function public.current_player_id()
-returns text
-language sql
-stable
-as $$
-  select coalesce(
-    nullif(current_setting('request.headers', true)::jsonb ->> 'x-player-id', ''),
-    ''
-  );
-$$;
-
-create or replace function public.is_room_member(p_room_id uuid)
-returns boolean
-language sql
-stable
+create or replace function public.create_lava_room(
+  p_room_code text,
+  p_player_id text,
+  p_player_name text,
+  p_character_id text,
+  p_difficulty text,
+  p_seed integer
+)
+returns jsonb
+language plpgsql
 security definer
 set search_path = public
 as $$
-  select exists (
-    select 1
-      from public.multiplayer_players mp
-     where mp.room_id = p_room_id
-       and mp.player_id = public.current_player_id()
+declare
+  v_code text := upper(trim(coalesce(p_room_code, '')));
+  v_name text := trim(coalesce(p_player_name, ''));
+  v_room public.multiplayer_rooms%rowtype;
+  v_player public.multiplayer_players%rowtype;
+begin
+  if char_length(coalesce(p_player_id, '')) < 8 then
+    raise exception 'INVALID_PLAYER_ID';
+  end if;
+  if v_code !~ '^[A-Z0-9]{6}$' then
+    raise exception 'INVALID_ROOM_CODE';
+  end if;
+  if char_length(v_name) < 1 or char_length(v_name) > 24 then
+    raise exception 'INVALID_PLAYER_NAME';
+  end if;
+
+  -- Clean up stale expired room if same 6-character code was used earlier
+  delete from public.multiplayer_rooms
+   where room_code = v_code
+     and (expires_at <= now() or status in ('expired', 'finished'));
+
+  insert into public.multiplayer_rooms (
+    room_code, host_player_id, host_name, difficulty, seed, status, max_players
   )
-  or exists (
-    select 1
-      from public.multiplayer_rooms mr
-     where mr.id = p_room_id
-       and mr.host_player_id = public.current_player_id()
+  values (
+    v_code, p_player_id, v_name, coalesce(nullif(p_difficulty, ''), 'medium'), p_seed, 'waiting', 2
+  )
+  returning * into v_room;
+
+  insert into public.multiplayer_players (
+    room_id, player_id, player_name, character_id, role, connection_status, is_ready
+  )
+  values (
+    v_room.id, p_player_id, v_name, coalesce(nullif(p_character_id, ''), 'boy'), 'host', 'connected', true
+  )
+  returning * into v_player;
+
+  return jsonb_build_object(
+    'room', to_jsonb(v_room),
+    'player', to_jsonb(v_player)
   );
+end;
 $$;
 
-create or replace function public.room_is_joinable(p_room_id uuid)
-returns boolean
-language sql
-stable
+create or replace function public.join_lava_room(
+  p_room_code text,
+  p_player_id text,
+  p_player_name text,
+  p_character_id text
+)
+returns jsonb
+language plpgsql
 security definer
 set search_path = public
 as $$
-  select exists (
-    select 1
-      from public.multiplayer_rooms mr
-     where mr.id = p_room_id
-       and mr.status = 'waiting'
-       and mr.expires_at > now()
+declare
+  v_code text := upper(trim(coalesce(p_room_code, '')));
+  v_name text := trim(coalesce(p_player_name, ''));
+  v_room public.multiplayer_rooms%rowtype;
+  v_player public.multiplayer_players%rowtype;
+  v_count integer;
+begin
+  if char_length(coalesce(p_player_id, '')) < 8 then
+    raise exception 'INVALID_PLAYER_ID';
+  end if;
+  if v_code !~ '^[A-Z0-9]{6}$' then
+    raise exception 'INVALID_ROOM_CODE';
+  end if;
+  if char_length(v_name) < 1 or char_length(v_name) > 24 then
+    raise exception 'INVALID_PLAYER_NAME';
+  end if;
+
+  select * into v_room
+    from public.multiplayer_rooms
+   where room_code = v_code
+   for update;
+
+  if v_room.id is null then
+    raise exception 'INVALID_ROOM_CODE';
+  end if;
+
+  if v_room.status = 'expired' or v_room.expires_at <= now() then
+    raise exception 'ROOM_EXPIRED';
+  end if;
+
+  if exists (
+    select 1 from public.multiplayer_players
+     where room_id = v_room.id and player_id = p_player_id
+  ) then
+    raise exception 'ALREADY_IN_ROOM';
+  end if;
+
+  select count(*) into v_count
+    from public.multiplayer_players
+   where room_id = v_room.id;
+
+  if v_count >= 2 or v_room.status <> 'waiting' then
+    raise exception 'ROOM_FULL';
+  end if;
+
+  if exists (
+    select 1 from public.multiplayer_players
+     where room_id = v_room.id and lower(trim(player_name)) = lower(v_name)
+  ) then
+    raise exception 'DUPLICATE_NAME';
+  end if;
+
+  insert into public.multiplayer_players (
+    room_id, player_id, player_name, character_id, role, connection_status, is_ready
   )
-  and (
-    select count(*)
-      from public.multiplayer_players mp
-     where mp.room_id = p_room_id
-  ) < 2;
+  values (
+    v_room.id, p_player_id, v_name, coalesce(nullif(p_character_id, ''), 'girl'), 'guest', 'connected', true
+  )
+  returning * into v_player;
+
+  return jsonb_build_object(
+    'room', to_jsonb(v_room),
+    'player', to_jsonb(v_player)
+  );
+end;
+$$;
+
+create or replace function public.start_lava_match(
+  p_room_id uuid,
+  p_player_id text,
+  p_seed integer,
+  p_difficulty text
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_room public.multiplayer_rooms%rowtype;
+  v_match_id uuid;
+begin
+  select * into v_room
+    from public.multiplayer_rooms
+   where id = p_room_id
+   for update;
+
+  if v_room.id is null then
+    raise exception 'INVALID_ROOM_CODE';
+  end if;
+
+  if not exists (
+    select 1 from public.multiplayer_players
+     where room_id = p_room_id and player_id = p_player_id
+  ) then
+    raise exception 'UNAUTHORIZED_ROOM_MEMBER';
+  end if;
+
+  update public.multiplayer_rooms
+     set status = 'playing',
+         seed = coalesce(p_seed, seed),
+         difficulty = coalesce(nullif(p_difficulty, ''), difficulty),
+         winner_player_id = null,
+         winner_name = null,
+         loser_name = null
+   where id = p_room_id;
+
+  insert into public.game_matches (
+    room_id, room_code, difficulty, seed, status
+  )
+  values (
+    p_room_id, v_room.room_code, coalesce(nullif(p_difficulty, ''), v_room.difficulty), coalesce(p_seed, v_room.seed), 'playing'
+  )
+  returning id into v_match_id;
+
+  return v_match_id;
+end;
+$$;
+
+create or replace function public.upsert_lava_state(
+  p_room_id uuid,
+  p_match_id uuid,
+  p_player_id text,
+  p_player_name text,
+  p_pos_x real,
+  p_pos_y real,
+  p_vel_x real,
+  p_vel_y real,
+  p_facing smallint,
+  p_grounded boolean,
+  p_lava_y real,
+  p_score integer,
+  p_coins integer,
+  p_height_metres integer,
+  p_survival_time real,
+  p_has_shield boolean,
+  p_extra_lives integer,
+  p_is_eliminated boolean
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not exists (
+    select 1 from public.multiplayer_players
+     where room_id = p_room_id and player_id = p_player_id
+  ) then
+    raise exception 'UNAUTHORIZED_ROOM_MEMBER';
+  end if;
+
+  insert into public.player_game_states (
+    room_id, match_id, player_id, player_name, pos_x, pos_y, vel_x, vel_y,
+    facing, grounded, lava_y, score, coins, height_metres, survival_time,
+    has_shield, extra_lives, is_eliminated, eliminated_at
+  )
+  values (
+    p_room_id, p_match_id, p_player_id, p_player_name, p_pos_x, p_pos_y, p_vel_x, p_vel_y,
+    p_facing, p_grounded, p_lava_y, p_score, p_coins, p_height_metres, p_survival_time,
+    p_has_shield, p_extra_lives, p_is_eliminated,
+    case when p_is_eliminated then now() else null end
+  )
+  on conflict (room_id, player_id)
+  do update set
+    match_id = excluded.match_id,
+    player_name = excluded.player_name,
+    pos_x = excluded.pos_x,
+    pos_y = excluded.pos_y,
+    vel_x = excluded.vel_x,
+    vel_y = excluded.vel_y,
+    facing = excluded.facing,
+    grounded = excluded.grounded,
+    lava_y = excluded.lava_y,
+    score = excluded.score,
+    coins = excluded.coins,
+    height_metres = excluded.height_metres,
+    survival_time = excluded.survival_time,
+    has_shield = excluded.has_shield,
+    extra_lives = excluded.extra_lives,
+    is_eliminated = excluded.is_eliminated,
+    eliminated_at = coalesce(public.player_game_states.eliminated_at, excluded.eliminated_at);
+end;
+$$;
+
+create or replace function public.finish_lava_match(
+  p_room_id uuid,
+  p_match_id uuid,
+  p_player_id text,
+  p_status text,
+  p_winner_name text,
+  p_loser_name text,
+  p_winner_score integer,
+  p_winner_time real,
+  p_loser_score integer,
+  p_loser_time real
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not exists (
+    select 1 from public.multiplayer_players
+     where room_id = p_room_id and player_id = p_player_id
+  ) then
+    raise exception 'UNAUTHORIZED_ROOM_MEMBER';
+  end if;
+
+  if p_match_id is not null then
+    update public.game_matches
+       set status = case when p_status = 'draw' then 'draw' else 'finished' end,
+           winner_name = p_winner_name,
+           loser_name = p_loser_name,
+           winner_score = coalesce(p_winner_score, 0),
+           winner_time = coalesce(p_winner_time, 0),
+           loser_score = coalesce(p_loser_score, 0),
+           loser_time = coalesce(p_loser_time, 0),
+           ended_at = now()
+     where id = p_match_id
+       and room_id = p_room_id;
+  end if;
+
+  update public.multiplayer_rooms
+     set status = 'finished',
+         winner_name = p_winner_name,
+         loser_name = p_loser_name
+   where id = p_room_id;
+end;
+$$;
+
+create or replace function public.disconnect_lava_player(
+  p_room_id uuid,
+  p_player_id text,
+  p_expire_if_waiting boolean default false
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  update public.multiplayer_players
+     set connection_status = 'disconnected'
+   where room_id = p_room_id
+     and player_id = p_player_id;
+
+  if p_expire_if_waiting then
+    update public.multiplayer_rooms
+       set status = 'expired'
+     where id = p_room_id
+       and host_player_id = p_player_id
+       and status = 'waiting';
+  end if;
+end;
 $$;
 
 -- ----------------------------------------------------------------------------
@@ -253,136 +526,64 @@ alter table public.multiplayer_players enable row level security;
 alter table public.game_matches enable row level security;
 alter table public.player_game_states enable row level security;
 
--- Drop old policies if re-running script
 drop policy if exists rooms_select_active on public.multiplayer_rooms;
 drop policy if exists rooms_insert_host on public.multiplayer_rooms;
 drop policy if exists rooms_update_members on public.multiplayer_rooms;
 
 drop policy if exists players_select_room_or_waiting on public.multiplayer_players;
+drop policy if exists players_select_active_room on public.multiplayer_players;
 drop policy if exists players_insert_self on public.multiplayer_players;
 drop policy if exists players_update_self on public.multiplayer_players;
 drop policy if exists players_delete_self on public.multiplayer_players;
 
 drop policy if exists matches_select_member on public.game_matches;
+drop policy if exists matches_select_active_room on public.game_matches;
 drop policy if exists matches_insert_member on public.game_matches;
 drop policy if exists matches_update_member on public.game_matches;
 
 drop policy if exists states_select_member on public.player_game_states;
+drop policy if exists states_select_active_room on public.player_game_states;
 drop policy if exists states_insert_self on public.player_game_states;
 drop policy if exists states_update_self on public.player_game_states;
 
--- multiplayer_rooms policies
+-- Only SELECT on active rooms is exposed directly; all writes go strictly through validated SECURITY DEFINER RPCs
 create policy rooms_select_active
   on public.multiplayer_rooms
   for select
   to anon, authenticated
-  using (expires_at > now() or public.is_room_member(id));
+  using (expires_at > now());
 
-create policy rooms_insert_host
-  on public.multiplayer_rooms
-  for insert
-  to anon, authenticated
-  with check (
-    char_length(public.current_player_id()) >= 8
-    and host_player_id = public.current_player_id()
-    and char_length(trim(host_name)) between 1 and 24
-  );
-
-create policy rooms_update_members
-  on public.multiplayer_rooms
-  for update
-  to anon, authenticated
-  using (public.is_room_member(id))
-  with check (public.is_room_member(id));
-
--- multiplayer_players policies
-create policy players_select_room_or_waiting
+create policy players_select_active_room
   on public.multiplayer_players
   for select
   to anon, authenticated
   using (
-    player_id = public.current_player_id()
-    or public.is_room_member(room_id)
-    or exists (
-      select 1
-        from public.multiplayer_rooms mr
-       where mr.id = room_id
-         and mr.status = 'waiting'
-         and mr.expires_at > now()
+    exists (
+      select 1 from public.multiplayer_rooms mr
+       where mr.id = room_id and mr.expires_at > now()
     )
   );
 
-create policy players_insert_self
-  on public.multiplayer_players
-  for insert
-  to anon, authenticated
-  with check (
-    char_length(public.current_player_id()) >= 8
-    and player_id = public.current_player_id()
-    and char_length(trim(player_name)) between 1 and 24
-    and public.room_is_joinable(room_id)
-  );
-
-create policy players_update_self
-  on public.multiplayer_players
-  for update
-  to anon, authenticated
-  using (player_id = public.current_player_id())
-  with check (player_id = public.current_player_id());
-
-create policy players_delete_self
-  on public.multiplayer_players
-  for delete
-  to anon, authenticated
-  using (player_id = public.current_player_id());
-
--- game_matches policies (only members of the room can read/create/update)
-create policy matches_select_member
+create policy matches_select_active_room
   on public.game_matches
   for select
-  to anon, authenticated
-  using (public.is_room_member(room_id));
-
-create policy matches_insert_member
-  on public.game_matches
-  for insert
-  to anon, authenticated
-  with check (public.is_room_member(room_id));
-
-create policy matches_update_member
-  on public.game_matches
-  for update
-  to anon, authenticated
-  using (public.is_room_member(room_id))
-  with check (public.is_room_member(room_id));
-
--- player_game_states policies (members can read room states, ONLY own player_id can write)
-create policy states_select_member
-  on public.player_game_states
-  for select
-  to anon, authenticated
-  using (public.is_room_member(room_id));
-
-create policy states_insert_self
-  on public.player_game_states
-  for insert
-  to anon, authenticated
-  with check (
-    player_id = public.current_player_id()
-    and public.is_room_member(room_id)
-  );
-
-create policy states_update_self
-  on public.player_game_states
-  for update
   to anon, authenticated
   using (
-    player_id = public.current_player_id()
-    and public.is_room_member(room_id)
-  )
-  with check (
-    player_id = public.current_player_id()
-    and public.is_room_member(room_id)
+    exists (
+      select 1 from public.multiplayer_rooms mr
+       where mr.id = room_id and mr.expires_at > now()
+    )
+  );
+
+create policy states_select_active_room
+  on public.player_game_states
+  for select
+  to anon, authenticated
+  using (
+    exists (
+      select 1 from public.multiplayer_rooms mr
+       where mr.id = room_id and mr.expires_at > now()
+    )
   );
 
 -- ----------------------------------------------------------------------------
@@ -390,14 +591,17 @@ create policy states_update_self
 -- ----------------------------------------------------------------------------
 
 grant usage on schema public to anon, authenticated;
-grant select, insert, update, delete on public.multiplayer_rooms to anon, authenticated;
-grant select, insert, update, delete on public.multiplayer_players to anon, authenticated;
-grant select, insert, update, delete on public.game_matches to anon, authenticated;
-grant select, insert, update, delete on public.player_game_states to anon, authenticated;
+grant select on public.multiplayer_rooms to anon, authenticated;
+grant select on public.multiplayer_players to anon, authenticated;
+grant select on public.game_matches to anon, authenticated;
+grant select on public.player_game_states to anon, authenticated;
 
-grant execute on function public.current_player_id() to anon, authenticated;
-grant execute on function public.is_room_member(uuid) to anon, authenticated;
-grant execute on function public.room_is_joinable(uuid) to anon, authenticated;
+grant execute on function public.create_lava_room(text, text, text, text, text, integer) to anon, authenticated;
+grant execute on function public.join_lava_room(text, text, text, text) to anon, authenticated;
+grant execute on function public.start_lava_match(uuid, text, integer, text) to anon, authenticated;
+grant execute on function public.upsert_lava_state(uuid, uuid, text, text, real, real, real, real, smallint, boolean, real, integer, integer, integer, real, boolean, integer, boolean) to anon, authenticated;
+grant execute on function public.finish_lava_match(uuid, uuid, text, text, text, text, integer, real, integer, real) to anon, authenticated;
+grant execute on function public.disconnect_lava_player(uuid, text, boolean) to anon, authenticated;
 
 do $$
 declare

@@ -2,15 +2,17 @@ import { createClient } from "@supabase/supabase-js";
 
 const PLAYER_ID_KEY = "floor-is-lava-player-id";
 
-export const SUPABASE_URL = import.meta.env?.VITE_SUPABASE_URL || "";
-export const SUPABASE_ANON_KEY = import.meta.env?.VITE_SUPABASE_ANON_KEY || "";
+export const SUPABASE_URL = String(import.meta.env?.VITE_SUPABASE_URL || "")
+  .trim()
+  .replace(/\/+$/, "");
+export const SUPABASE_ANON_KEY = String(import.meta.env?.VITE_SUPABASE_ANON_KEY || "").trim();
 
 export function isSupabaseConfigured() {
   return Boolean(
     SUPABASE_URL &&
       SUPABASE_ANON_KEY &&
-      !String(SUPABASE_URL).includes("your-project-ref") &&
-      !String(SUPABASE_ANON_KEY).includes("your-public-anon-key"),
+      !SUPABASE_URL.includes("your-project-ref") &&
+      !SUPABASE_ANON_KEY.includes("your-public-anon-key"),
   );
 }
 
@@ -35,7 +37,6 @@ let cachedClient = null;
 export function getSupabaseClient() {
   if (!isSupabaseConfigured()) return null;
   if (!cachedClient) {
-    const playerId = getPlayerSessionId();
     cachedClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       auth: {
         persistSession: false,
@@ -44,11 +45,6 @@ export function getSupabaseClient() {
       realtime: {
         params: {
           eventsPerSecond: 30,
-        },
-      },
-      global: {
-        headers: {
-          "x-player-id": playerId,
         },
       },
     });
