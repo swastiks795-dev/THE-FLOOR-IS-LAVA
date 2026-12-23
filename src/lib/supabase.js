@@ -5,15 +5,25 @@ const PLAYER_ID_KEY = "floor-is-lava-player-id";
 export const SUPABASE_URL = String(import.meta.env?.VITE_SUPABASE_URL || "")
   .trim()
   .replace(/\/+$/, "");
-export const SUPABASE_ANON_KEY = String(import.meta.env?.VITE_SUPABASE_ANON_KEY || "").trim();
+export const SUPABASE_ANON_KEY = String(
+  import.meta.env?.VITE_SUPABASE_ANON_KEY ||
+    import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    import.meta.env?.VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY ||
+    "",
+).trim();
+
+export function getSupabaseConfigStatus() {
+  const missingUrl = !SUPABASE_URL || SUPABASE_URL.includes("your-project-ref");
+  const missingKey = !SUPABASE_ANON_KEY || SUPABASE_ANON_KEY.includes("your-public-anon-key");
+  return {
+    configured: !missingUrl && !missingKey,
+    missingUrl,
+    missingKey,
+  };
+}
 
 export function isSupabaseConfigured() {
-  return Boolean(
-    SUPABASE_URL &&
-      SUPABASE_ANON_KEY &&
-      !SUPABASE_URL.includes("your-project-ref") &&
-      !SUPABASE_ANON_KEY.includes("your-public-anon-key"),
-  );
+  return getSupabaseConfigStatus().configured;
 }
 
 export function getPlayerSessionId() {

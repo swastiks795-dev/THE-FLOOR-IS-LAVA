@@ -17,11 +17,11 @@ import {
   X,
 } from "lucide-react";
 import { CharacterAvatar, IconButton, Logo, MenuShell } from "./MenuScreens";
+import { getSupabaseConfigStatus } from "./lib/supabase";
 import {
   DIFFICULTIES,
   connectMultiplayerRoom,
   generateRoomCode,
-  isSupabaseConfigured,
   normalizeRoomCode,
 } from "./multiplayer";
 
@@ -198,7 +198,8 @@ export function FriendsLobbyScreen({
   const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
   const sessionRef = useRef(null);
-  const supabaseReady = isSupabaseConfigured();
+  const configStatus = getSupabaseConfigStatus();
+  const supabaseReady = configStatus.configured;
 
   useEffect(() => {
     return () => {
@@ -375,7 +376,11 @@ export function FriendsLobbyScreen({
             <div>
               <strong>Online Backend Configuration Required</strong>
               <p>
-                Add <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> to your <code>.env</code> file (see <code>.env.example</code>) and restart <code>npm run dev</code> to enable real-time Play With Friends rooms.
+                Missing{" "}
+                {configStatus.missingUrl && <code>VITE_SUPABASE_URL</code>}
+                {configStatus.missingUrl && configStatus.missingKey && " and "}
+                {configStatus.missingKey && <code>VITE_SUPABASE_ANON_KEY</code>}.
+                {" "}For local play, add them to <code>.env</code> and restart <code>npm run dev</code>. On Vercel, add them in <strong>Settings → Environment Variables</strong> (Production, Preview, Development) and <strong>Redeploy</strong>.
               </p>
             </div>
           </div>
